@@ -10,7 +10,7 @@ import io.tapper.core.model.ContentKind
  * favourites list organised by provider would be useless, since the whole point
  * is one place for the handful of channels actually watched.
  */
-class FavoritesStore(context: Context, prefsName: String = "tapper_favorites") {
+class FavoritesStore(context: Context, private val prefsName: String = "tapper_favorites") {
 
     /** Each profile has its own My List and pins; see ProfileStore.favoritesPrefs. */
     private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -28,7 +28,27 @@ class FavoritesStore(context: Context, prefsName: String = "tapper_favorites") {
         // A new Set instance is required: SharedPreferences does not copy the set
         // it is handed, so mutating the original in place silently does nothing.
         prefs.edit().putStringSet("ids", HashSet(next)).apply()
+        // Movies and shows on the Main profile's My List are shared with the
+        // other devices and GarysTV (FavoritesSync): note when this changed.
+        if (prefsName == MAIN_PREFS && FavoritesSync.shares(channelId)) {
+            FavoritesSync.noteLocal(prefs, channelId, sourceId, added, System.currentTimeMillis())
+        }
         return added
+    }
+
+    /** Applies favourites another device added or removed, without noting
+     *  them as this device's own change (FavoritesSync). */
+    fun applyRemote(add: Set<String>, removeItems: Set<String>) {
+        val next = favorites().filterNot { k -> k.substringAfter('|') in removeItems }.toMutableSet()
+        next.addAll(add)
+        prefs.edit().putStringSet("ids", HashSet(next)).apply()
+    }
+
+    /** The prefs, for FavoritesSync's change notes that live beside the list. */
+    internal val rawPrefs get() = prefs
+
+    companion object {
+        const val MAIN_PREFS = "tapper_favorites"
     }
 
     /** Channels (or shows/movies) pinned to the top of whichever list they

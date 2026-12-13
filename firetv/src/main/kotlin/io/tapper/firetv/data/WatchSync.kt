@@ -154,7 +154,13 @@ class WatchSync(
             }
 
             b.write(mine, store.exportOwn(me, WatchStore.deviceLabel(context)))
-            Result(pulled, changed, true, b.label)
+
+            // Movies and shows on My List travel in the same folder, in their
+            // own files. A problem there mustn't stop watch history syncing.
+            val favChanged = runCatching {
+                FavoritesSync(context).sync(b, me, WatchStore.deviceLabel(context), SourceStore(context).all())
+            }.getOrDefault(0)
+            Result(pulled, changed + favChanged, true, b.label)
         }
     }
 
