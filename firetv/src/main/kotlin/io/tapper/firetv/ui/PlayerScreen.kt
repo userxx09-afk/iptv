@@ -181,13 +181,18 @@ fun PlayerScreen(
     val previewIndexInChannels = compactGuideChannels.indexOfFirst { it.id == previewChannelId }.let { if (it >= 0) it else index }
     val previewIndexInFiltered = filteredChannels.indexOfFirst { it.id == previewChannelId }.let { if (it >= 0) it else 0 }
 
+    // Read fresh by failover each time a channel fails, so it sees lists
+    // that finished loading after the player opened.
+    val loadedChannels by rememberUpdatedState(allLiveChannels.ifEmpty { channels })
     val player = remember {
+        val app = context.applicationContext as? io.tapper.firetv.TapperApp
         TapperPlayer(
             context = context,
             scope = scope,
             onDiagnosis = { d: Diagnosis -> status = d.message() },
             onPlaying = { status = null },
             bufferSize = bufferSize,
+            failover = app?.let { a -> io.tapper.firetv.player.PlaybackFailover(a) { loadedChannels } },
         )
     }
 

@@ -40,7 +40,11 @@ import kotlinx.coroutines.launch
  * Three things a generic ExoPlayer wrapper doesn't do, all needed here:
  *  1. Per-stream request headers — 831 channels in the default playlist return
  *     403 without a specific User-Agent or Referer.
- *  2. Failover through alternate feeds, silently, before bothering the user.
+ *  2. Failover, silently, before bothering the user - in this order: the
+ *     channel that was picked, a few times (and any backup feeds its playlist
+ *     lists); other channels on the same login showing the same thing; the
+ *     picked channel on another login. Each failure and switch goes to the
+ *     Settings error log so a switch can be checked afterwards.
  *  3. Explaining failures instead of spinning forever.
  */
 @OptIn(UnstableApi::class)
@@ -57,6 +61,9 @@ class TapperPlayer(
     /** Wired for v0.2 when the sync service lands; harmless no-ops until then. */
     private val probeAccount: suspend (String) -> AccountProbe? = { null },
     private val otherDeviceStreaming: suspend (String) -> OtherDevice? = { null },
+    /** Steps 2 and 3 of failover. Without one (multiview tiles) only the
+     *  picked channel and its own backup feeds are tried. */
+    private val failover: FailoverSource? = null,
 ) {
 
     /**
@@ -154,7 +161,22 @@ class TapperPlayer(
     private var view: PlayerView? = null
 
     private var current: Channel? = null
+
+    /** One thing to try: a feed of a channel, and which failover step it is
+     *  (1 the picked channel, 2 the same thing on another channel, 3 the
+     *  picked channel on another login). */
+    private class Candidate(val channel: Channel, val stream: StreamRef, val step: Int)
+
+    /** What has been lined up to try for [current], in order; [attempt] is
+     *  the one playing. Steps 2 and 3 are added only when reached. */
+    private val queue = ArrayList<Candidate>()
     private var attempt = 0
+    private var stepsQueued = 1
+    /** Failures since [play]; nonzero means the next first frame is a recovery worth logging. */
+    private var failures = 0
+    /** Bumped by [play], so a slow other-login lookup for an earlier channel is dropped. */
+    private var playGeneration = 0
+    private var retryJob: Job? = null
     private var startedAtMs = 0L
     private var renderedFrames = false
     private var probeJob: Job? = null
@@ -203,8 +225,13 @@ class TapperPlayer(
         private const val STALL_AFTER_PLAY_MS = 10_000L
         /** No picture at all this long after starting => reconnect. */
         private const val STALL_BEFORE_PLAY_MS = 20_000L
-        /** Reconnects of the same feed before moving to an alternate/giving up. */
-        private const val MAX_STALL_RESTARTS = 3
+        /** Tries of each feed (the first one included) before moving on to the
+         *  next channel or login. Stalls and errors both count. */
+        private const val TRIES_PER_FEED = 3
+        private const val MAX_STALL_RESTARTS = TRIES_PER_FEED - 1
+        /** Pause before trying the same feed again, so a provider that just
+         *  refused (or dropped) the connection has let go of it. */
+        private const val RETRY_DELAY_MS = 1_000L
         /** Playing smoothly this long forgives earlier reconnects. */
         private const val HEALTHY_RESET_MS = 30_000L
         /** Offline this long while playing => say so instead of spinning. */
@@ -310,7 +337,8 @@ class TapperPlayer(
         if (live != null) {
             timeshiftOf = null
             player?.release(); player = null
-            startStream(live, live.streams.getOrNull(attempt) ?: live.streams.first())
+            val c = queue.getOrNull(attempt)
+            if (c != null) startStream(c.channel, c.stream) else startStream(live, live.streams.first())
             return
         }
         player?.playWhenReady = true
@@ -390,7 +418,8 @@ class TapperPlayer(
         settings?.captions = true
         pendingResumeMs = positionMs()
         lastLanguage = language
-        startStream(ch, ch.streams.first())
+        val c = queue.getOrNull(attempt)
+        if (c != null) startStream(c.channel, c.stream) else startStream(ch, ch.streams.first())
     }
     private var lastLanguage: String = "en"
 
@@ -406,6 +435,12 @@ class TapperPlayer(
         markerCounts.clear(); seenPlaylistTags.clear(); otherMetadata = 0
         attempt = 0
         stallRestarts = 0
+        failures = 0
+        stepsQueued = 1
+        playGeneration++
+        retryJob?.cancel()
+        queue.clear()
+        channel.streams.filter { M3uParser.isPlayable(it.url) }.forEach { queue += Candidate(channel, it, 1) }
         pendingResumeMs = resumeMs
         networkJob?.cancel()
         registerNetworkCallback()
@@ -417,7 +452,7 @@ class TapperPlayer(
             onDiagnosis(Diagnosis.UnsupportedFormat(first.url.substringBefore("://")))
             return
         }
-        startStream(channel, first)
+        startStream(channel, queue.first().stream)
     }
 
     private fun startStream(channel: Channel, stream: StreamRef) {
@@ -546,27 +581,110 @@ class TapperPlayer(
         }
     }
 
-    /** Stalled or dropped mid-stream: reconnect the same feed a few times,
-     *  then try an alternate, then explain. Always runs on the main loop and
-     *  tears the old player down first, exactly as a manual channel change. */
-    private fun recover(channel: Channel) {
-        val stream = channel.streams.getOrNull(attempt) ?: return
+    /** Stalled with no error raised: frozen picture, endless buffering, or
+     *  no picture at all. Handled exactly like an error. */
+    private fun recover(@Suppress("UNUSED_PARAMETER") channel: Channel) {
+        fail(null, if (renderedFrames) "picture froze" else "no picture after ${STALL_BEFORE_PLAY_MS / 1000}s")
+    }
+
+    /**
+     * The one place a failed feed is handled: try it again until it has had
+     * [TRIES_PER_FEED] tries, then move to the next thing lined up, adding
+     * step 2 and then step 3 when the queue runs out, and only then explain.
+     */
+    private fun fail(error: PlaybackException?, what: String) {
+        val original = current ?: return
+        val c = queue.getOrNull(attempt) ?: run { explain(original, error); return }
+        failures++
         if (stallRestarts < MAX_STALL_RESTARTS) {
             stallRestarts++
-            android.util.Log.w("TapperPlayer", "stalled - reconnecting ($stallRestarts/$MAX_STALL_RESTARTS)")
-            if (durationMs() > 0) pendingResumeMs = positionMs()   // on-demand: keep our place
-            player?.release(); player = null
-            startStream(channel, stream)
+            android.util.Log.w("TapperPlayer", "$what - trying again (${stallRestarts + 1}/$TRIES_PER_FEED)")
+            log("${label(c)}: $what - trying again (${stallRestarts + 1} of $TRIES_PER_FEED)")
+            restart(c, RETRY_DELAY_MS)
             return
         }
-        val next = channel.streams.getOrNull(attempt + 1)
-        if (next != null && M3uParser.isPlayable(next.url)) {
-            attempt++; stallRestarts = 0
-            player?.release(); player = null
-            startStream(channel, next)
-            return
+        log("${label(c)}: $what - tried $TRIES_PER_FEED times")
+        moveOn(original, error)
+    }
+
+    /** The next thing lined up for [original], queuing the next step when
+     *  the current one is used up. */
+    private fun moveOn(original: Channel, error: PlaybackException?) {
+        while (true) {
+            if (attempt + 1 < queue.size) {
+                attempt++
+                stallRestarts = 0
+                val next = queue[attempt]
+                log(switchText(original, next))
+                restart(next, 0L)
+                return
+            }
+            val fo = failover
+            when {
+                fo != null && stepsQueued == 1 -> {
+                    stepsQueued = 2
+                    val same = runCatching { fo.sameContent(original) }.getOrDefault(emptyList())
+                    if (same.isEmpty()) log("${original.name}: no other channel on ${fo.loginName(original.sourceId)} shows the same thing")
+                    same.forEach { ch -> playable(ch)?.let { queue += Candidate(ch, it, 2) } }
+                }
+                fo != null && stepsQueued == 2 -> {
+                    stepsQueued = 3
+                    val generation = playGeneration
+                    scope.launch {
+                        val others = runCatching { fo.otherLogins(original) }.getOrDefault(emptyList())
+                        if (generation != playGeneration || current !== original) return@launch
+                        if (others.isEmpty()) log("${original.name}: not found on any other login")
+                        others.forEach { ch -> playable(ch)?.let { queue += Candidate(ch, it, 3) } }
+                        moveOn(original, error)
+                    }
+                    return
+                }
+                else -> {
+                    log("${original.name}: nothing worked - gave up")
+                    explain(original, error)
+                    return
+                }
+            }
         }
-        explain(channel, null)
+    }
+
+    private fun playable(ch: Channel): StreamRef? = ch.streams.firstOrNull { M3uParser.isPlayable(it.url) }
+
+    /** Reopens [c] after [delayMs], on a fresh player (headers differ per feed). */
+    private fun restart(c: Candidate, delayMs: Long) {
+        retryJob?.cancel()
+        val generation = playGeneration
+        // Releasing an ExoPlayer from inside its own listener callback is
+        // unsafe - it tears down the object still on the stack - so this
+        // always runs on a later main-loop pass.
+        retryJob = scope.launch {
+            if (delayMs > 0) delay(delayMs)
+            if (generation != playGeneration) return@launch
+            timeshiftOf = null
+            if (durationMs() > 0 && c.step != 2) pendingResumeMs = positionMs()   // on-demand: keep our place
+            player?.release(); player = null
+            startStream(c.channel, c.stream)
+        }
+    }
+
+    private fun label(c: Candidate): String {
+        val fo = failover ?: return c.channel.name
+        return "${c.channel.name} on ${fo.loginName(c.channel.sourceId)}"
+    }
+
+    private fun switchText(original: Channel, next: Candidate): String {
+        val fo = failover
+        return when (next.step) {
+            1 -> "${label(next)}: trying its backup feed"
+            2 -> "${original.name}: switching to ${next.channel.name}" +
+                (fo?.let { " (same login, ${it.loginName(next.channel.sourceId)})" } ?: "")
+            else -> "${original.name}: switching to login ${fo?.loginName(next.channel.sourceId) ?: next.channel.sourceId}" +
+                (if (next.channel.name != original.name) " (as ${next.channel.name})" else "")
+        }
+    }
+
+    private fun log(message: String) {
+        failover?.log(message)
     }
 
     /** Watches the default network. Registered once per playback session and
@@ -609,11 +727,11 @@ class TapperPlayer(
         networkJob?.cancel()
         networkJob = scope.launch {
             delay(RECONNECT_DELAY_MS)
-            val stream = channel.streams.getOrNull(attempt) ?: return@launch
+            val c = queue.getOrNull(attempt) ?: return@launch
             android.util.Log.w("TapperPlayer", "network back - reconnecting")
             if (durationMs() > 0) pendingResumeMs = positionMs()   // on-demand: keep our place
             player?.release(); player = null
-            startStream(channel, stream)
+            startStream(c.channel, c.stream)
         }
     }
 
@@ -621,6 +739,22 @@ class TapperPlayer(
 
         override fun onRenderedFirstFrame() {
             renderedFrames = true
+            // After any failure, say what finally played - the line to look
+            // for in the error log when checking that a switch happened.
+            if (failures > 0) {
+                val c = queue.getOrNull(attempt)
+                val original = current
+                if (c != null && original != null) {
+                    log(
+                        when (c.step) {
+                            1 -> "${label(c)}: playing" + (if (attempt > 0) " (backup feed)" else " after ${stallRestarts + 1} tries")
+                            2 -> "${original.name}: playing ${label(c)} instead"
+                            else -> "${original.name}: playing on login ${failover?.loginName(c.channel.sourceId) ?: c.channel.sourceId}"
+                        }
+                    )
+                }
+                failures = 0
+            }
             onPlaying()
         }
 
@@ -675,31 +809,21 @@ class TapperPlayer(
                 return
             }
 
-            // Dropped after it had been working: reconnect the same feed first
-            // (a mid-stream network blip), before touching alternates.
-            if (renderedFrames && stallRestarts < MAX_STALL_RESTARTS) {
-                scope.launch { recover(channel) }
-                return
-            }
+            fail(error, describe(error))
+        }
+    }
 
-            // Try the next alternate feed before surfacing anything. On a free
-            // playlist this recovers a large share of failures invisibly.
-            val next = channel.streams.getOrNull(attempt + 1)
-            if (next != null && M3uParser.isPlayable(next.url)) {
-                attempt++
-                stallRestarts = 0
-                // Releasing an ExoPlayer from inside its own listener callback
-                // is unsafe — it tears down the object still on the stack.
-                // Defer to the next main-loop pass. A new player is required
-                // anyway because the data source headers differ per feed.
-                scope.launch {
-                    player?.release()
-                    player = null
-                    startStream(channel, next)
-                }
-                return
-            }
-            explain(channel, error)
+    /** "HTTP 400", "connection timed out" and the like, for the error log. */
+    private fun describe(error: PlaybackException): String {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause is HttpDataSource.InvalidResponseCodeException) return "HTTP ${cause.responseCode}"
+            cause = cause.cause
+        }
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "connection timed out"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "couldn't connect"
+            else -> error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')
         }
     }
 
@@ -729,7 +853,7 @@ class TapperPlayer(
         // Xtream sources, and this line reaches logcat.
         android.util.Log.w(
             "TapperPlayer",
-            "failed ${Redact.url(channel.streams.getOrNull(attempt)?.url.orEmpty())} " +
+            "failed ${Redact.url(queue.getOrNull(attempt)?.stream?.url ?: channel.streams.firstOrNull()?.url.orEmpty())} " +
                 "http=$status code=${error?.errorCode ?: -1} -> ${diagnosis.confidence}"
         )
         onDiagnosis(diagnosis)
@@ -742,6 +866,8 @@ class TapperPlayer(
     }.getOrDefault(true)
 
     fun release() {
+        retryJob?.cancel()
+        playGeneration++
         muteJob?.cancel()
         monitorJob?.cancel()
         networkJob?.cancel()

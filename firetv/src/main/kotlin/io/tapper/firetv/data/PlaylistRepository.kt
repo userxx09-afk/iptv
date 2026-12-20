@@ -612,6 +612,36 @@ class PlaylistRepository(
         }
     }
 
+    /** Last channel list read by [savedChannels], kept so a run of failing
+     *  channels doesn't re-read the same file each time. */
+    @Volatile private var savedChannelsMemo: Triple<String, Long, List<Channel>>? = null
+
+    /**
+     * The live channels and films a source had when it last loaded, from its
+     * saved copy on this Fire TV, without going to the network. Null when it
+     * has never loaded here. Used by playback failover to find a channel on
+     * another login.
+     */
+    fun savedChannels(source: TvSource): List<Channel>? {
+        val file = when (source.kind) {
+            TvSource.Kind.M3U -> cacheFile(source.id)
+            TvSource.Kind.XTREAM -> xtreamCacheFile(source.id)
+            TvSource.Kind.FREE -> return null
+        }
+        if (!file.exists()) return null
+        val stamp = file.lastModified()
+        savedChannelsMemo?.let { (id, at, list) -> if (id == source.id && at == stamp) return list }
+        val all = runCatching {
+            when (source.kind) {
+                TvSource.Kind.M3U -> M3uParser.parse(file.readText(), source.id).channels
+                else -> parseXtreamCache(source.id)?.channels
+            }
+        }.getOrNull() ?: return null
+        val list = all.filter { it.kind != ContentKind.SERIES }
+        savedChannelsMemo = Triple(source.id, stamp, list)
+        return list
+    }
+
     /** Forces a fresh download on next load; saved sources are untouched. */
     fun clearCache() {
         runCatching {
