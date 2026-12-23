@@ -121,4 +121,17 @@ object Failover {
     /** "http://Host.com:8080/" and "http://host.com:8080" are one provider. */
     fun sameHost(a: String, b: String): Boolean =
         a.trim().trimEnd('/').lowercase() == b.trim().trimEnd('/').lowercase()
+
+    /**
+     * What favorites and pins are filed under for an Xtream login: its
+     * provider, not the login. Two logins at one address carry the same
+     * channel, movie and show ids, so whatever is saved on one is there on
+     * the other. "http://Host.com:80/" and "https://host.com" are one provider.
+     */
+    fun providerKey(location: String): String {
+        val host = location.trim().lowercase()
+            .substringAfter("://").substringBefore('/')
+            .removeSuffix(":80").removeSuffix(":443")
+        return "xtream:$host"
+    }
 }

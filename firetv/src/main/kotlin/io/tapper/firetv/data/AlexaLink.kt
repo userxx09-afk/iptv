@@ -111,12 +111,12 @@ class AlexaLink(context: Context) {
             .replace(Regex("[^a-z0-9]"), "")
 
         /** The live channel that best matches what was said: exact, then starts with, then contains. */
-        fun bestMatch(query: String, channels: List<Channel>, favorites: Set<String> = emptySet()): Channel? {
+        fun bestMatch(query: String, channels: List<Channel>, isFavorite: (Channel) -> Boolean = { false }): Channel? {
             val q = norm(query.replace(Regex("(?i)\\b(channel|the)\\b"), ""))
             if (q.isEmpty()) return null
             val live = channels.filter { it.kind == ContentKind.LIVE && it.isPlayable }
             fun pick(list: List<Channel>) = list.sortedWith(
-                compareByDescending<Channel> { "${it.sourceId}|${it.id}" in favorites }.thenBy { it.name.length }
+                compareByDescending<Channel> { isFavorite(it) }.thenBy { it.name.length }
             ).firstOrNull()
             return pick(live.filter { norm(it.name) == q })
                 ?: pick(live.filter { norm(it.name).startsWith(q) })

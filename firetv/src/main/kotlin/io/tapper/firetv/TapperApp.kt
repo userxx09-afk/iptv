@@ -61,7 +61,7 @@ class TapperApp : Application() {
     /** Switches viewer profile: My List and pins follow it. The caller recreates the activity. */
     fun switchProfile(id: String) {
         profiles.activeId = id
-        favorites = FavoritesStore(this, profiles.favoritesPrefs())
+        favorites = FavoritesStore(this, profiles.favoritesPrefs(), sourceStore::scopeOf)
         parental.unlocked = false
     }
 
@@ -134,7 +134,7 @@ class TapperApp : Application() {
         vault = CredentialVault(this)
         sourceStore = SourceStore(this)
         profiles = io.tapper.firetv.data.ProfileStore(this)
-        favorites = FavoritesStore(this, profiles.favoritesPrefs())
+        favorites = FavoritesStore(this, profiles.favoritesPrefs(), sourceStore::scopeOf)
         channelEdits = io.tapper.firetv.data.ChannelEditStore(this)
         parental = io.tapper.firetv.data.ParentalStore(this)
         garysFeed = io.tapper.firetv.data.GarysTvFeed(cacheDir, assets)

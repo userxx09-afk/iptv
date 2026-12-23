@@ -31,6 +31,9 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Unit tests
+        run: gradle :shared:testDebugUnitTest :firetv:testDebugUnitTest --tests 'io.tapper.firetv.data.*' --no-daemon --stacktrace
+
       - name: Render skin screenshots
         run: gradle :firetv:testDebugUnitTest --tests 'io.tapper.firetv.ui.SkinScreenshots' --no-daemon --stacktrace
 

@@ -187,7 +187,7 @@ fun GarysBrowseScreen(
     val hasShows = ContentKind.SERIES in kinds
 
     fun toggleFavorite(ch: Channel) { favorites.toggle(ch.sourceId, ch.id); favRevision++ }
-    fun isFav(ch: Channel) = favorites.isFavorite(ch.sourceId, ch.id)
+    val isFav = remember(favorites, favRevision) { favorites.favoriteMatcher() }
 
     CompositionLocalProvider(LocalRem provides rem) {
         Column(
@@ -224,7 +224,7 @@ fun GarysBrowseScreen(
                 when (view) {
                     GView.HOME -> GHome(
                         live = live, now = now, nowPlaying = nowPlaying, epgIdFor = epgIdFor,
-                        favorites = remember(live, favRevision) { live.filter { isFav(it) } },
+                        favorites = remember(live, favRevision) { live.filter(isFav) },
                         recordings = recordings, hasMovies = hasMovies, hasShows = hasShows,
                         sourceName = sourceName,
                         onGo = { view = it },
@@ -238,7 +238,7 @@ fun GarysBrowseScreen(
                     GView.GUIDE -> GGuide(
                         catalogue = catalogue, live = live, now = now, epgStatus = epgStatus,
                         epgIdFor = epgIdFor, guideFor = guideFor, epgRevision = epgRevision,
-                        favRevision = favRevision, isFav = ::isFav,
+                        favRevision = favRevision, isFav = isFav,
                         lastChannelId = lastChannelId,
                         onSelectionChanged = onSelectionChanged,
                         onPlay = onPlay,

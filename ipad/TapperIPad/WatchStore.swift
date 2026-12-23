@@ -4,9 +4,11 @@ import TapperCore
 
 /// How far through a film or episode the viewer got.
 struct WatchEntry: Codable, Identifiable, Equatable {
-    /// "appSourceId|channelId" - Xtream ids repeat between providers, so the
-    /// app-level source is part of the key.
+    /// "scope|channelId" - Xtream ids repeat between providers, so the
+    /// provider is part of the key. Not the login: every login to the same
+    /// service shares its progress (SourceStore.scope).
     var id: String
+    /// The source it was last watched on.
     var appSourceId: String
     var channelId: String
     var title: String
@@ -83,13 +85,24 @@ final class WatchStore: ObservableObject {
         url = base.appendingPathComponent("tapper-watch.json")
         if let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode([WatchEntry].self, from: data) {
-            for entry in decoded { entries[entry.id] = entry }
-        }
-        // Progress saved before sync existed: it all belongs to this device.
-        for (key, var entry) in Array(entries) where entry.clock == nil {
-            entry.clock = Int64(entry.updated.timeIntervalSince1970 * 1000)
-            entry.device = deviceId
-            entries[key] = entry
+            for var entry in decoded {
+                // Progress saved before sync existed: it belongs to this device.
+                if entry.clock == nil {
+                    entry.clock = Int64(entry.updated.timeIntervalSince1970 * 1000)
+                    entry.device = deviceId
+                }
+                // Progress used to be kept per login. The same title watched
+                // on two logins to one service becomes one entry, by the
+                // same rules as another device's copy.
+                if SourceStore.shared.all().contains(where: { $0.id == entry.appSourceId }) {
+                    entry.id = Self.key(source: entry.appSourceId, channelId: entry.channelId)
+                }
+                let otherReset = entries[entry.id]?.resetClock
+                _ = merge(entry, isReset: entry.resetClock != nil && entry.resetClock == entry.clock)
+                if let reset = [otherReset, entry.resetClock].compactMap({ $0 }).max() {
+                    entries[entry.id]?.resetClock = reset
+                }
+            }
         }
         highClock = entries.values.compactMap { $0.clock }.max() ?? 0
     }
@@ -111,7 +124,13 @@ final class WatchStore: ObservableObject {
 
     static var currentSourceId: String { SourceStore.shared.activeId }
 
-    private func key(_ channelId: String) -> String { "\(Self.currentSourceId)|\(channelId)" }
+    private static func key(source: String, channelId: String) -> String {
+        "\(SourceStore.shared.scope(of: source))|\(channelId)"
+    }
+
+    private func key(_ channelId: String) -> String {
+        Self.key(source: Self.currentSourceId, channelId: channelId)
+    }
 
     // MARK: - Reading
 
@@ -119,11 +138,12 @@ final class WatchStore: ObservableObject {
         entries[key(channelId)]
     }
 
-    /// Partly-watched items on the active source, most recent first.
+    /// Partly-watched items on the active source's service, whichever login
+    /// they were watched on, most recent first.
     func inProgress() -> [WatchEntry] {
-        let source = Self.currentSourceId
+        let prefix = key("")
         return entries.values
-            .filter { $0.appSourceId == source && !$0.isComplete && $0.positionSec >= 30 }
+            .filter { $0.id.hasPrefix(prefix) && !$0.isComplete && $0.positionSec >= 30 }
             .sorted { $0.updated > $1.updated }
     }
 
@@ -133,12 +153,13 @@ final class WatchStore: ObservableObject {
     /// the player closes; the periodic calls only save quietly.
     func record(channel: Channel, series: Channel?, position: Double, duration: Double, publish: Bool) {
         let source = Self.currentSourceId
-        let k = "\(source)|\(channel.id)"
+        let k = key(channel.id)
         var entry = entries[k] ?? WatchEntry(
             id: k, appSourceId: source, channelId: channel.id, title: channel.name,
             seriesId: series?.id, seriesTitle: series?.name,
             positionSec: 0, durationSec: 0, watched: false, updated: Date()
         )
+        entry.appSourceId = source
         entry.title = channel.name
         entry.seriesId = series?.id
         entry.seriesTitle = series?.name
@@ -172,7 +193,7 @@ final class WatchStore: ObservableObject {
 
     func setWatched(channel: Channel, series: Channel?, watched: Bool) {
         let source = Self.currentSourceId
-        let k = "\(source)|\(channel.id)"
+        let k = key(channel.id)
         var entry = entries[k] ?? WatchEntry(
             id: k, appSourceId: source, channelId: channel.id, title: channel.name,
             seriesId: series?.id, seriesTitle: series?.name,
@@ -311,7 +332,7 @@ final class WatchStore: ObservableObject {
             let device = (o["device"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? shardDevice
 
             let remote = WatchEntry(
-                id: "\(source)|\(item)", appSourceId: source, channelId: item,
+                id: Self.key(source: source, channelId: item), appSourceId: source, channelId: item,
                 title: o["title"] as? String ?? "",
                 seriesId: seriesId, seriesTitle: nil,
                 positionSec: Double(int(o["pos"])) / 1000,

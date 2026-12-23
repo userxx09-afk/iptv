@@ -381,9 +381,9 @@ fun BrowseScreen(
 
     val kinds = catalogue.availableKinds
     var kind by remember(catalogue.sourceId) { mutableStateOf(kinds.firstOrNull() ?: ContentKind.LIVE) }
-    // My List spans every kind - favourites are already sourceId|channelId
-    // keyed with no kind baked in (see FavoritesStore), so there is nothing
-    // to filter by here beyond "is it favourited at all".
+    // My List spans every kind - favourites are keyed by provider and
+    // channel id with no kind baked in (see FavoritesStore), so there is
+    // nothing to filter by here beyond "is it favourited at all".
     var myListActive by remember(catalogue.sourceId) { mutableStateOf(false) }
     // See NavPreview above. Starts at KIND to match the pre-existing default
     // (the country column already always previewed the initial kind).
@@ -483,8 +483,7 @@ fun BrowseScreen(
     val pinnedCategories = remember(revision, kind) { favorites.pinnedCategories(kind) }
 
     val myListChannels = remember(revision, catalogue) {
-        val ids = favorites.favorites()
-        catalogue.channels.filter { "${it.sourceId}|${it.id}" in ids }.distinctBy { it.id }
+        catalogue.channels.filter(favorites.favoriteMatcher()).distinctBy { it.id }
     }
     // Which kind My List's CATEGORY-equivalent column is filtered to - null
     // means "All". Reset every time My List is freshly entered (rather than
@@ -591,8 +590,9 @@ fun BrowseScreen(
         )
     }
     val baseChannels = if (myListActive) myListChannels else channelsInCountry
-    val pinnedChannelIds = remember(revision) { favorites.pinnedChannels() }
-    val shown = remember(baseChannels, categoryFilter, myListActive, myListKindFilter, historySelected, recentChannels, pinnedChannelIds) {
+    // Null when nothing is pinned.
+    val isPinned = remember(revision) { if (favorites.hasPinnedChannels()) favorites.pinnedMatcher() else null }
+    val shown = remember(baseChannels, categoryFilter, myListActive, myListKindFilter, historySelected, recentChannels, isPinned) {
         val filtered = when {
             myListActive -> if (myListKindFilter == null) baseChannels
                 else baseChannels.filter { it.kind == myListKindFilter }
@@ -622,16 +622,9 @@ fun BrowseScreen(
         // is left alone - it's already ordered by what was watched most
         // recently, and pinning shouldn't override that. Everything else
         // keeps its existing order, pinned or not.
-        if (historySelected || pinnedChannelIds.isEmpty()) unique
+        if (historySelected || isPinned == null) unique
         else {
-            // Cheap id-only test first (String hashes are cached), the full
-            // "source|id" key only for the rare hit - building that string for
-            // every item of a 100k-item list was most of this cost.
-            val pinIds = HashSet<String>()
-            for (k in pinnedChannelIds) pinIds.add(k.substringAfter('|'))
-            val (pins, others) = unique.partition {
-                it.id in pinIds && "${it.sourceId}|${it.id}" in pinnedChannelIds
-            }
+            val (pins, others) = unique.partition(isPinned)
             if (pins.isEmpty()) unique else pins + others
         }
     }

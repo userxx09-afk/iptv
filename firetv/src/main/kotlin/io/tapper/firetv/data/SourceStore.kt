@@ -93,6 +93,23 @@ class SourceStore(context: Context) {
         return list
     }
 
+    @Volatile private var scopeCache: Pair<String?, Map<String, String>>? = null
+
+    /**
+     * What a source's favorites are filed under: the provider for an Xtream
+     * login, so every login to the same service shares them, and the source
+     * itself for anything else (or a source that has been removed). Asked for
+     * every channel in a list, so the answers are kept until the sources change.
+     */
+    fun scopeOf(sourceId: String): String {
+        val raw = prefs.getString("sources", null)
+        val scopes = scopeCache?.takeIf { it.first == raw }?.second
+            ?: all().filter { it.kind == TvSource.Kind.XTREAM }
+                .associate { it.id to io.tapper.core.playback.Failover.providerKey(it.location) }
+                .also { scopeCache = raw to it }
+        return scopes[sourceId] ?: sourceId
+    }
+
     fun save(sources: List<TvSource>) {
         val arr = JSONArray()
         sources.forEach { arr.put(it.toJson()) }
