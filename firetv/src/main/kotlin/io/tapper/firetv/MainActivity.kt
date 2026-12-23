@@ -1058,7 +1058,7 @@ class MainActivity : ComponentActivity() {
                     when (cmd.type) {
                         "tune", "number" -> {
                             val target = if (cmd.type == "number") live.firstOrNull { it.number == cmd.number }
-                            else io.tapper.firetv.data.AlexaLink.bestMatch(cmd.query.orEmpty(), live, app.favorites.favorites())
+                            else io.tapper.firetv.data.AlexaLink.bestMatch(cmd.query.orEmpty(), live, app.favorites.favoriteMatcher())
                             if (target == null) {
                                 Toast.makeText(this@MainActivity, "Alexa: no channel matches \"${cmd.query ?: cmd.number}\"", Toast.LENGTH_LONG).show()
                             } else {

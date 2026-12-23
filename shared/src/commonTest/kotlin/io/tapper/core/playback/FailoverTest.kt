@@ -18,6 +18,14 @@ class FailoverTest {
     )
 
     @Test
+    fun providerKeyIsTheSameForEveryLoginAtOneAddress() {
+        assertEquals("xtream:line.example.com", Failover.providerKey("http://line.example.com"))
+        assertEquals("xtream:line.example.com", Failover.providerKey(" https://Line.Example.com:443/ "))
+        assertEquals("xtream:line.example.com", Failover.providerKey("line.example.com:80"))
+        assertEquals("xtream:line.example.com:8080", Failover.providerKey("http://line.example.com:8080/"))
+    }
+
+    @Test
     fun baseNameDropsQualityMarkers() {
         assertEquals("us espn", Failover.baseName("US: ESPN HD"))
         assertEquals("us espn", Failover.baseName("|US| ESPN FHD"))

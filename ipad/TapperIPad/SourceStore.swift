@@ -153,6 +153,30 @@ final class SourceStore {
     private func saveRaw(_ sources: [TvSource]) {
         guard let data = try? JSONEncoder().encode(sources) else { return }
         defaults.set(data, forKey: sourcesKey)
+        scopeLock.lock()
+        scopes = nil
+        scopeLock.unlock()
+    }
+
+    private let scopeLock = NSLock()
+    private var scopes: [String: String]?
+
+    /// What a source's favorites and watch progress are filed under: the
+    /// provider for an Xtream login, so every login to the same service
+    /// shares them, and the source itself for anything else (or a source
+    /// that has been removed). Asked for every row of a list, so the answers
+    /// are kept until the sources change. Same rule as Fire TV's
+    /// SourceStore.scopeOf.
+    func scope(of sourceId: String) -> String {
+        scopeLock.lock()
+        defer { scopeLock.unlock() }
+        if let scopes { return scopes[sourceId] ?? sourceId }
+        var map: [String: String] = [:]
+        for source in all() where source.kind == .xtream {
+            map[source.id] = Failover.shared.providerKey(location: source.location)
+        }
+        scopes = map
+        return map[sourceId] ?? sourceId
     }
 
     func all() -> [TvSource] {

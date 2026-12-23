@@ -7,9 +7,12 @@ import TapperCore
 /// Fire TV's FavoritesStore.kt (same key shapes and reasoning; nothing is
 /// shared on disk between the two apps).
 ///
-/// Favorites are keyed "sourceId|channelId" and deliberately span sources -
+/// Favorites are keyed "scope|channelId" and deliberately span sources -
 /// a favorites list organized by provider would be useless, since the whole
 /// point is one place for the handful of channels/shows actually watched.
+/// The scope (SourceStore.scope) is the provider, not the login: two logins
+/// to the same service carry the same ids, so a favorite made on one shows
+/// on the other, and outlives the login being removed.
 /// Plain UserDefaults, same as SourceStore - nothing stored here is
 /// sensitive.
 ///
@@ -28,11 +31,22 @@ final class FavoritesStore: ObservableObject {
     private let pinnedCategoriesKey = "tapper.pinnedCategories"
 
     private init() {
-        favoriteIds = Set(defaults.stringArray(forKey: favoritesKey) ?? [])
+        // Favorites used to be keyed by login. Rewritten once here, while the
+        // logins they name are still set up; the same title starred on two
+        // logins becomes one.
+        let saved = Set(defaults.stringArray(forKey: favoritesKey) ?? [])
+        let scoped = Set(saved.map { (key: String) -> String in
+            guard let bar = key.firstIndex(of: "|") else { return key }
+            return SourceStore.shared.scope(of: String(key[..<bar])) + String(key[bar...])
+        })
+        favoriteIds = scoped
         pinnedCategoryIds = Set(defaults.stringArray(forKey: pinnedCategoriesKey) ?? [])
+        if scoped != saved { defaults.set(Array(scoped), forKey: favoritesKey) }
     }
 
-    private func key(sourceId: String, channelId: String) -> String { "\(sourceId)|\(channelId)" }
+    private func key(sourceId: String, channelId: String) -> String {
+        "\(SourceStore.shared.scope(of: sourceId))|\(channelId)"
+    }
 
     func isFavorite(sourceId: String, channelId: String) -> Bool {
         favoriteIds.contains(key(sourceId: sourceId, channelId: channelId))
