@@ -145,7 +145,11 @@ jobs:
       #   APP_STORE_CONNECT_API_KEY_BASE64 — `base64 -i AuthKey_XXXX.p8 | pbcopy`
       #     (download the .p8 when you first generate the key — Apple only
       #     lets you download it once)
+      #
+      # Only main uploads. Run this workflow by hand on another branch to check
+      # that the iPad code compiles without publishing anything.
       - name: Export and upload to TestFlight
+        if: github.ref == 'refs/heads/main'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
