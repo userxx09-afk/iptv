@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import TapperCore
 
 /// A configured content source. Mirrors Fire TV's TvSource (data/SourceStore.kt)
 /// field-for-field - credentials live in CredentialVault below, never here, so a
