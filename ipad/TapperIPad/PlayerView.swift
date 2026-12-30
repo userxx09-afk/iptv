@@ -173,8 +173,12 @@ struct PlayerView: View {
         .onAppear {
             // A title saved on this iPad plays from the file wherever it was
             // opened from, so it needs no connection.
-            let file = download.map { DownloadStore.shared.file(for: $0) }
-                ?? DownloadStore.shared.file(for: current)
+            let file: URL?
+            if let download {
+                file = DownloadStore.shared.file(for: download)
+            } else {
+                file = DownloadStore.shared.file(for: current)
+            }
             controller.play(current, file: file)
             scheduleHide()
             startWatchTracking()
