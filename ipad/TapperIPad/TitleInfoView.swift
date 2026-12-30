@@ -189,6 +189,8 @@ struct MovieDetailView: View {
                         .font(.title2)
                 }
 
+                DownloadPanel(channel: channel)
+
                 if let progress, resumable {
                     HStack(spacing: 10) {
                         ProgressBar(fraction: progress.fraction, width: 200)

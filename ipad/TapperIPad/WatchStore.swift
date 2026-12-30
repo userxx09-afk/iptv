@@ -128,14 +128,16 @@ final class WatchStore: ObservableObject {
         "\(SourceStore.shared.scope(of: source))|\(channelId)"
     }
 
-    private func key(_ channelId: String) -> String {
-        Self.key(source: Self.currentSourceId, channelId: channelId)
+    /// [source] is given for a downloaded title, which may be from another
+    /// source than the one in use.
+    private func key(_ channelId: String, source: String? = nil) -> String {
+        Self.key(source: source ?? Self.currentSourceId, channelId: channelId)
     }
 
     // MARK: - Reading
 
-    func entry(channelId: String) -> WatchEntry? {
-        entries[key(channelId)]
+    func entry(channelId: String, source: String? = nil) -> WatchEntry? {
+        entries[key(channelId, source: source)]
     }
 
     /// Partly-watched items on the active source's service, whichever login
@@ -151,9 +153,10 @@ final class WatchStore: ObservableObject {
 
     /// Records playback progress. [publish] is true on the final call when
     /// the player closes; the periodic calls only save quietly.
-    func record(channel: Channel, series: Channel?, position: Double, duration: Double, publish: Bool) {
-        let source = Self.currentSourceId
-        let k = key(channel.id)
+    func record(channel: Channel, series: Channel?, position: Double, duration: Double, publish: Bool,
+                source: String? = nil) {
+        let source = source ?? Self.currentSourceId
+        let k = key(channel.id, source: source)
         var entry = entries[k] ?? WatchEntry(
             id: k, appSourceId: source, channelId: channel.id, title: channel.name,
             seriesId: series?.id, seriesTitle: series?.name,
@@ -191,9 +194,9 @@ final class WatchStore: ObservableObject {
         if publish { revision += 1 }
     }
 
-    func setWatched(channel: Channel, series: Channel?, watched: Bool) {
-        let source = Self.currentSourceId
-        let k = key(channel.id)
+    func setWatched(channel: Channel, series: Channel?, watched: Bool, source: String? = nil) {
+        let source = source ?? Self.currentSourceId
+        let k = key(channel.id, source: source)
         var entry = entries[k] ?? WatchEntry(
             id: k, appSourceId: source, channelId: channel.id, title: channel.name,
             seriesId: series?.id, seriesTitle: series?.name,
@@ -418,13 +421,15 @@ final class WatchRecorder: ObservableObject {
     private weak var player: AVPlayer?
     private var channel: Channel?
     private var series: Channel?
+    private var source: String?
     private var armed = false
 
-    func start(player: AVPlayer, channel: Channel, series: Channel?, armed: Bool) {
+    func start(player: AVPlayer, channel: Channel, series: Channel?, armed: Bool, source: String? = nil) {
         stop()
         self.player = player
         self.channel = channel
         self.series = series
+        self.source = source
         self.armed = armed
         token = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 5, preferredTimescale: 600),
@@ -449,7 +454,7 @@ final class WatchRecorder: ObservableObject {
         WatchStore.shared.record(
             channel: channel, series: series,
             position: position, duration: rawDuration.isFinite ? rawDuration : 0,
-            publish: final
+            publish: final, source: source
         )
     }
 
@@ -462,6 +467,7 @@ final class WatchRecorder: ObservableObject {
         player = nil
         channel = nil
         series = nil
+        source = nil
         armed = false
     }
 }

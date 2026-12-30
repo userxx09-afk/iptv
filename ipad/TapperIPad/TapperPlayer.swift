@@ -34,6 +34,9 @@ final class TapperPlayer: ObservableObject {
     @Published private(set) var statusNote: String?
 
     private var currentChannel: Channel?
+    /// Set while playing a downloaded file, which has no connection to lose,
+    /// reconnect or fail over.
+    private var localFile: URL?
     private var attempt = 0
     private var startedAt = Date()
     private var renderedFrames = false
@@ -203,7 +206,7 @@ final class TapperPlayer: ObservableObject {
         }
     }
 
-    func play(_ channel: Channel) {
+    func play(_ channel: Channel, file: URL? = nil) {
         endMute()
         markerCount = 0
         markerSummary = ""
@@ -220,6 +223,7 @@ final class TapperPlayer: ObservableObject {
         reconnectWork?.cancel()
         reconnectWork = nil
         currentChannel = nil
+        localFile = file
         diagnosisMessage = nil
         statusNote = nil
 
@@ -230,7 +234,7 @@ final class TapperPlayer: ObservableObject {
         // Fail fast and honestly rather than loading something AVPlayer will
         // never open - mirrors TapperPlayer.kt's isPlayable pre-check; two
         // channels in the default playlist are mmsh://, same as there.
-        guard M3uParser.shared.isPlayable(url: first.url) else {
+        guard file != nil || M3uParser.shared.isPlayable(url: first.url) else {
             let scheme = first.url.components(separatedBy: "://").first ?? first.url
             diagnosisMessage = "This channel uses a format this app can't play (\(scheme))."
             return
@@ -255,7 +259,7 @@ final class TapperPlayer: ObservableObject {
         pendingResume = resumeAt
         isBuffering = true
 
-        guard let url = URL(string: stream.url) else {
+        guard let url = localFile ?? URL(string: stream.url) else {
             explain(httpStatus: nil, socketError: true, rawError: nil)
             return
         }
@@ -273,7 +277,7 @@ final class TapperPlayer: ObservableObject {
         // as the literal string Apple's docs give for it - the underlying
         // options-dictionary key AVPlayer reads, unchanged by that
         // Swift-visibility change.
-        if !stream.headers.isEmpty {
+        if localFile == nil, !stream.headers.isEmpty {
             options["AVURLAssetHTTPHeaderFieldsKey"] = stream.headers
         }
 
@@ -433,7 +437,7 @@ final class TapperPlayer: ObservableObject {
     }
 
     private func networkChanged(from old: NetworkMonitor.State, to new: NetworkMonitor.State) {
-        guard currentChannel != nil, player != nil else { return }
+        guard currentChannel != nil, player != nil, localFile == nil else { return }
         AppLog.shared.log("NET", "\(old.interface) -> \(new.interface), online \(new.online)")
 
         if let item = player?.currentItem { applyQuality(to: item, state: new) }
@@ -529,7 +533,7 @@ final class TapperPlayer: ObservableObject {
     }
 
     private func monitorTick() {
-        guard let player, let channel = currentChannel,
+        guard localFile == nil, let player, let channel = currentChannel,
               diagnosisMessage == nil, !awaitingReconnect else {
             lastMove = Date()
             return
@@ -631,6 +635,14 @@ final class TapperPlayer: ObservableObject {
         // handled (AVFoundation can report the same one twice).
         guard item === player?.currentItem, failedItem !== item else { return }
         failedItem = item
+
+        if localFile != nil {
+            isBuffering = false
+            statusNote = nil
+            let code = error.map { "\n\n(\($0.domain) \($0.code))" } ?? ""
+            diagnosisMessage = "The iPad couldn't play this downloaded file. Delete it under Downloads and watch it online, or download it again.\(code)"
+            return
+        }
 
         let (httpStatus, socketError) = classify(error: error)
 

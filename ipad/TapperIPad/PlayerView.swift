@@ -43,6 +43,9 @@ struct PlayerView: View {
     let onZap: ((Channel) -> Void)?
     /// For an episode: the show it belongs to, so progress is filed under it.
     let seriesItem: Channel?
+    /// Opened from the Downloads list: plays that file, whichever source is
+    /// in use.
+    let download: DownloadItem?
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var controller = TapperPlayer()
@@ -59,10 +62,12 @@ struct PlayerView: View {
     @State private var hideTask: Task<Void, Never>?
 
     init(channel: Channel, playlist: [Channel] = [], isLive: Bool = false,
-         seriesItem: Channel? = nil, onZap: ((Channel) -> Void)? = nil) {
+         seriesItem: Channel? = nil, download: DownloadItem? = nil,
+         onZap: ((Channel) -> Void)? = nil) {
         self.playlist = playlist
         self.isLive = isLive
         self.seriesItem = seriesItem
+        self.download = download
         self.onZap = onZap
         _current = State(initialValue: channel)
     }
@@ -166,7 +171,11 @@ struct PlayerView: View {
             }
         }
         .onAppear {
-            controller.play(current)
+            // A title saved on this iPad plays from the file wherever it was
+            // opened from, so it needs no connection.
+            let file = download.map { DownloadStore.shared.file(for: $0) }
+                ?? DownloadStore.shared.file(for: current)
+            controller.play(current, file: file)
             scheduleHide()
             startWatchTracking()
             EpgManager.shared.playbackChanged(active: true)
@@ -477,16 +486,18 @@ struct PlayerView: View {
     /// keep saving progress while it plays.
     private func startWatchTracking() {
         guard !isLive, let player = controller.player else { return }
-        if let saved = WatchStore.shared.entry(channelId: current.id),
+        if let saved = WatchStore.shared.entry(channelId: current.id, source: download?.sourceId),
            !saved.isComplete, saved.positionSec > 30 {
             resumeAt = saved.positionSec
         }
-        recorder.start(player: player, channel: current, series: seriesItem, armed: resumeAt == nil)
+        recorder.start(player: player, channel: current, series: seriesItem, armed: resumeAt == nil,
+                       source: download?.sourceId)
     }
 
     private func startOver() {
         controller.player?.seek(to: .zero)
-        WatchStore.shared.setWatched(channel: current, series: seriesItem, watched: false)
+        WatchStore.shared.setWatched(channel: current, series: seriesItem, watched: false,
+                                     source: download?.sourceId)
         withAnimation { resumeToast = nil }
     }
 

@@ -88,26 +88,30 @@ struct EpisodeListView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(episodes, id: \.id) { episode in
-                        Button {
-                            playingEpisode = episode
-                        } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(episode.name)
-                                        .font(.body)
-                                        .foregroundStyle(episode.isPlayable ? Color.primary : Color.secondary)
-                                    if let group = episode.group {
-                                        Text(group)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button {
+                                playingEpisode = episode
+                            } label: {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(episode.name)
+                                            .font(.body)
+                                            .foregroundStyle(episode.isPlayable ? Color.primary : Color.secondary)
+                                        if let group = episode.group {
+                                            Text(group)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
+                                    Spacer()
+                                    WatchBadge(channelId: episode.id)
                                 }
-                                Spacer()
-                                WatchBadge(channelId: episode.id)
                             }
+                            .disabled(!episode.isPlayable)
+                            DownloadIcon(channel: episode, series: seriesItem)
                         }
-                        .disabled(!episode.isPlayable)
                         .contextMenu {
+                            DownloadMenuItems(channel: episode, series: seriesItem)
                             Button {
                                 WatchStore.shared.setWatched(channel: episode, series: seriesItem, watched: true)
                             } label: {

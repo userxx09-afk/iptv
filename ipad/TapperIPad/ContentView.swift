@@ -29,6 +29,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showSearch = false
     @State private var showTeams = false
+    @State private var showDownloads = false
     @State private var showMultiview = false
     @ObservedObject private var multiview = MultiviewStore.shared
     @State private var showAddSource = false
@@ -125,6 +126,16 @@ struct ContentView: View {
                         Image(systemName: "gearshape")
                     }
                 }
+                // Always there, loaded source or not: without internet the
+                // downloads are the part that still works.
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showDownloads = true
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                    }
+                    .accessibilityLabel("Downloads")
+                }
                 if hasContent {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
@@ -184,6 +195,9 @@ struct ContentView: View {
                 },
                 onClose: { showTeams = false }
             )
+        }
+        .sheet(isPresented: $showDownloads) {
+            DownloadsView(onClose: { showDownloads = false })
         }
         .sheet(isPresented: $showSearch) {
             SearchView(
@@ -579,6 +593,11 @@ struct ContentView: View {
                         showSettings = true
                     }
                     .buttonStyle(.bordered)
+
+                    Button("Downloads") {
+                        showDownloads = true
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
         }
@@ -681,6 +700,7 @@ struct ContentView: View {
                             WatchBadge(channelId: channel.id)
                         }
                     }
+                    .contextMenu { DownloadMenuItems(channel: channel, series: nil) }
                 } else {
                     let isLive = namespace == "live" || namespace == "playlist"
                     Button {
@@ -701,6 +721,10 @@ struct ContentView: View {
                     }
                     .disabled(!channel.isPlayable)
                     .contextMenu {
+                        // A film in a plain playlist.
+                        if channel.kind == ContentKind.movie {
+                            DownloadMenuItems(channel: channel, series: nil)
+                        }
                         if isLive {
                             Button {
                                 if MultiviewStore.shared.add(channel), MultiviewStore.shared.channels.count >= 2 {
