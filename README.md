@@ -118,6 +118,17 @@ With them set, Settings shows "Sign in to Trakt" (a code entered at
 trakt.tv/activate) and turning captions on for a title with no subtitles
 fetches them from OpenSubtitles.
 
+## Downloads on the iPad
+
+A film's page, an episode's row, and the press-and-hold menu on films offer
+Download. The Downloads button in the toolbar lists everything saved, with
+pause, resume and cancel, and works with no source loaded. A saved title plays
+from its file wherever it is opened.
+
+iOS does the transfer (a background `URLSession`), one at a time, on Wi-Fi only
+unless that is switched off. Titles the provider has as `.mkv`, `.avi`, `.ts` or
+HLS can't be downloaded: AVPlayer can't open them as local files.
+
 ## Release pipeline
 
 The source repo is private. Every CI build publishes its installable APK to

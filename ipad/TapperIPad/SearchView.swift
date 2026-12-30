@@ -194,6 +194,7 @@ struct SearchView: View {
                 } label: {
                     rowLabel(channel)
                 }
+                .contextMenu { DownloadMenuItems(channel: channel, series: nil) }
             } else {
                 Button {
                     playingLive = namespace == "live" || namespace == "playlist"
