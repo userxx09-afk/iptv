@@ -18,10 +18,21 @@ extension DownloadItem {
         case .paused:
             return bytesDone > 0 ? "Paused · \(amount)" : "Paused"
         case .done:
-            return "Downloaded · \(done)"
+            return "Downloaded · \(done)" + (needsVLC ? " · plays in VLC" : "")
         case .failed:
             return error ?? "The download didn't finish."
         }
+    }
+}
+
+/// Opens the share sheet for a saved file, where iOS lists VLC when it is
+/// installed. Apps can't be handed a local file any more directly than that.
+private struct OpenInVLC<Content: View>: View {
+    let file: URL
+    @ViewBuilder let label: () -> Content
+
+    var body: some View {
+        ShareLink(item: file) { label() }
     }
 }
 
@@ -39,7 +50,9 @@ private struct DownloadActions: View {
         case .failed:
             Button { store.resume(item.id) } label: { Label("Try again", systemImage: "arrow.clockwise") }
         case .done:
-            EmptyView()
+            if item.needsVLC, let file = store.file(for: item) {
+                OpenInVLC(file: file) { Label("Open in VLC", systemImage: "play") }
+            }
         }
         Button(role: .destructive) {
             store.remove(item.id)
@@ -151,10 +164,17 @@ struct DownloadPanel: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
-            Button { store.start(channel, series: nil) } label: {
-                Label("Download", systemImage: "arrow.down.circle")
+            VStack(alignment: .leading, spacing: 6) {
+                Button { store.start(channel, series: nil) } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.bordered)
+                if let format = DownloadStore.vlcFormat(channel) {
+                    Text("This title is .\(format), which plays in the free VLC app. Once it is downloaded, tap Open in VLC.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .buttonStyle(.bordered)
         }
     }
 
@@ -211,7 +231,7 @@ struct DownloadsView: View {
                 if !saved.isEmpty {
                     Section("On this iPad") {
                         ForEach(saved) { item in
-                            Button { playing = item } label: { savedRow(item) }
+                            savedButton(item)
                                 .contextMenu { DownloadActions(item: item) }
                                 .swipeActions {
                                     Button("Delete", role: .destructive) { store.remove(item.id) }
@@ -243,6 +263,9 @@ struct DownloadsView: View {
 
     private var footer: String {
         var text = "Applies to downloads that start after you change it. Downloads run one at a time and carry on while the app is in the background. Swiping the app away stops them until you open it again."
+        if store.items.contains(where: { $0.needsVLC }) {
+            text += "\n\nTitles marked VLC are in a format the iPad's own player can't open. Tap one and choose VLC, a free app from the App Store. VLC keeps its own place in them, so they don't show under Continue."
+        }
         if let free = store.freeSpace() {
             text += "\n\n\(DownloadStore.size(store.bytesUsed)) used by downloads, \(DownloadStore.size(free)) free on this iPad."
         }
@@ -278,6 +301,15 @@ struct DownloadsView: View {
                 .controlSize(.small)
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func savedButton(_ item: DownloadItem) -> some View {
+        if item.needsVLC, let file = store.file(for: item) {
+            OpenInVLC(file: file) { savedRow(item) }
+        } else {
+            Button { playing = item } label: { savedRow(item) }
+        }
     }
 
     private func savedRow(_ item: DownloadItem) -> some View {
