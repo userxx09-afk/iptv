@@ -29,7 +29,9 @@ struct DownloadItem: Codable, Identifiable, Equatable {
     let seriesLine: String?
     /// The file's name inside the Downloads folder. Never a full path: iOS
     /// moves the app's folder when the app is updated.
-    let fileName: String
+    /// Changed once, if the file turns out to be another format than its
+    /// address said.
+    var fileName: String
     let added: Date
 
     var state: State = .waiting
@@ -41,6 +43,10 @@ struct DownloadItem: Codable, Identifiable, Equatable {
         guard bytesTotal > 0 else { return nil }
         return min(max(Double(bytesDone) / Double(bytesTotal), 0), 1)
     }
+
+    /// Saved in a format AVPlayer can't open (.mkv, .avi...): it is handed to
+    /// the VLC app to play.
+    var needsVLC: Bool { !DownloadStore.playsHere(fileName) }
 
     var channel: Channel? { CatalogueCodec.shared.decode(line: channelLine) }
     var series: Channel? { seriesLine.flatMap { CatalogueCodec.shared.decode(line: $0) } }
@@ -56,10 +62,9 @@ struct DownloadItem: Codable, Identifiable, Equatable {
 /// stopped. Downloads run one at a time, because many plans allow only one or
 /// two connections.
 ///
-/// What can't be saved: a title served as HLS (small pieces, not a file), and
-/// formats AVPlayer can't open, chiefly .mkv. Those don't play online on the
-/// iPad either, so the button says why instead of fetching gigabytes that
-/// would never play.
+/// Formats AVPlayer can't open, chiefly .mkv, are saved all the same and
+/// played by the VLC app (see DownloadItem.needsVLC). What can't be saved is a
+/// title served as HLS, which is small pieces rather than a file.
 ///
 /// Main thread only: the session's delegate queue is the main queue, and
 /// everything else here is called from views.
@@ -161,8 +166,9 @@ final class DownloadStore: NSObject, ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// The saved file for this app's own player: nil when only VLC can play it.
     func file(for channel: Channel) -> URL? {
-        item(for: channel).flatMap { file(for: $0) }
+        item(for: channel).flatMap { $0.needsVLC ? nil : file(for: $0) }
     }
 
     /// Why this title can't be saved, or nil when it can.
@@ -173,19 +179,38 @@ final class DownloadStore: NSObject, ObservableObject {
         }
         let ext = url.pathExtension.lowercased()
         if ext == "m3u8" { return hlsReason }
-        if unplayable.contains(ext) { return formatReason(ext) }
         return nil
     }
 
-    private static let unplayable: Set<String> = [
+    private static let playable: Set<String> = ["mp4", "m4v", "mov"]
+    private static let vlcOnly: Set<String> = [
         "mkv", "avi", "wmv", "flv", "webm", "mpg", "mpeg", "ts", "vob",
     ]
+
+    /// Whether the iPad's own player can open a saved file of this name.
+    static func playsHere(_ fileName: String) -> Bool {
+        playable.contains((fileName as NSString).pathExtension.lowercased())
+    }
+
+    /// The title's format when it takes VLC to play it, or nil.
+    static func vlcFormat(_ channel: Channel) -> String? {
+        guard let address = channel.primaryUrl, let url = URL(string: address) else { return nil }
+        let ext = url.pathExtension.lowercased()
+        return vlcOnly.contains(ext) ? ext : nil
+    }
+
+    /// The title, readable in VLC's own list, plus a few characters that keep
+    /// two of the same name apart.
+    private static func fileName(for title: String, ext: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -"))
+        let safe = String(String.UnicodeScalarView(title.unicodeScalars.filter { allowed.contains($0) }))
+            .trimmingCharacters(in: .whitespaces)
+        let base = safe.isEmpty ? "download" : String(safe.prefix(60))
+        let known = playable.contains(ext) || vlcOnly.contains(ext)
+        return "\(base)-\(UUID().uuidString.prefix(8)).\(known ? ext : "mp4")"
+    }
     private static let hlsReason =
         "This title streams in small pieces (HLS), which can't be saved."
-
-    private static func formatReason(_ ext: String) -> String {
-        "The provider has this title as .\(ext), a format the iPad can't play."
-    }
 
     static func size(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
@@ -216,7 +241,7 @@ final class DownloadStore: NSObject, ObservableObject {
             seriesTitle: series?.name,
             channelLine: CatalogueCodec.shared.encode(channel: channel),
             seriesLine: series.map { CatalogueCodec.shared.encode(channel: $0) },
-            fileName: UUID().uuidString + "." + (["mp4", "m4v", "mov"].contains(ext) ? ext : "mp4"),
+            fileName: Self.fileName(for: channel.name, ext: ext),
             added: Date()
         )
         items.insert(item, at: 0)
@@ -436,20 +461,29 @@ final class DownloadStore: NSObject, ObservableObject {
         }
     }
 
-    /// What is wrong with a finished file, judged by its first bytes, or nil.
-    /// Providers do mislabel files, and serve error pages as downloads.
-    private static func problem(with file: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return "The file couldn't be read." }
+    private static func firstBytes(of file: URL) -> [UInt8] {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
         defer { try? handle.close() }
-        let head = [UInt8]((try? handle.read(upToCount: 16)) ?? Data())
+        return [UInt8]((try? handle.read(upToCount: 16)) ?? Data())
+    }
+
+    /// What is wrong with a finished file, judged by its first bytes, or nil.
+    /// Providers do serve error pages as downloads.
+    private static func problem(_ head: [UInt8]) -> String? {
         func starts(_ text: String) -> Bool { head.starts(with: Array(text.utf8)) }
         if head.isEmpty { return "The provider sent an empty file." }
         if starts("#EXTM3U") { return hlsReason }
         if starts("<") || starts("{") { return "The provider sent a web page instead of the film. Try again later." }
-        if head.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) { return formatReason("mkv") }
-        if starts("RIFF") { return formatReason("avi") }
-        if starts("FLV") { return formatReason("flv") }
-        if head[0] == 0x47 { return formatReason("ts") }
+        return nil
+    }
+
+    /// The format of a file that calls itself .mp4 but isn't one, or nil.
+    /// Providers do mislabel files, and VLC should get it, not AVPlayer.
+    private static func trueFormat(_ head: [UInt8]) -> String? {
+        if head.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) { return "mkv" }
+        if head.starts(with: Array("RIFF".utf8)) { return "avi" }
+        if head.starts(with: Array("FLV".utf8)) { return "flv" }
+        if head.first == 0x47 { return "ts" }
         return nil
     }
 
@@ -516,13 +550,18 @@ extension DownloadStore: URLSessionDownloadDelegate {
             }
             return
         }
-        if let problem = Self.problem(with: location) {
+        let head = Self.firstBytes(of: location)
+        if let problem = Self.problem(head) {
             fail(id, problem)
             return
         }
 
         // The temporary file is gone once this method returns.
-        let target = folder.appendingPathComponent(item.fileName)
+        var name = item.fileName
+        if Self.playsHere(name), let format = Self.trueFormat(head) {
+            name = (name as NSString).deletingPathExtension + "." + format
+        }
+        let target = folder.appendingPathComponent(name)
         do {
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.moveItem(at: location, to: target)
@@ -536,6 +575,7 @@ extension DownloadStore: URLSessionDownloadDelegate {
         bytesAtFailure[id] = nil
         update(id) {
             $0.state = .done
+            $0.fileName = name
             $0.error = nil
             $0.bytesDone = size ?? $0.bytesTotal
             $0.bytesTotal = $0.bytesDone

@@ -126,8 +126,9 @@ pause, resume and cancel, and works with no source loaded. A saved title plays
 from its file wherever it is opened.
 
 iOS does the transfer (a background `URLSession`), one at a time, on Wi-Fi only
-unless that is switched off. Titles the provider has as `.mkv`, `.avi`, `.ts` or
-HLS can't be downloaded: AVPlayer can't open them as local files.
+unless that is switched off. Titles the provider has as `.mkv`, `.avi` or `.ts`
+can't be opened by AVPlayer, so once saved they are handed to the VLC app through
+the share sheet. HLS titles can't be downloaded.
 
 ## Release pipeline
 
